@@ -196,7 +196,7 @@
       </p>
 
       <label for="uuids">Only these chats (links or IDs, optional)</label>
-      <textarea id="uuids" placeholder="https://claude.ai/chat/…"></textarea>
+      <textarea id="uuids" placeholder="https://claude.ai/chat/… or https://claude.ai/code/session_…"></textarea>
 
       <details id="picker">
         <summary>Choose chats from your list</summary>
@@ -222,6 +222,10 @@
       <pre id="log"></pre>
     </main>
     <script src="lib/export-core.js"></script>
+    <script src="lib/code-export.js"></script>
+    <script src="code-archive.js"></script>
+    <script src="jszip.min.js"></script>
+    <script src="../common/combined-export.js"></script>
     <script src="archive.js"></script>
   </body>
 </html>

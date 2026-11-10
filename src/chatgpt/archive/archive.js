@@ -33,6 +33,8 @@ const savedFileIds = new Set();
 let workerTabId = null;
 // rootDir '' = straight into Downloads. keepRecords: this run writes _status.json and the other
 // bookkeeping files, and remembers finished chats (all-chats runs, or a folder named on the page).
+let combinedCollector = null;
+let writingCombined = false;
 let rootDir = DEFAULT_ROOT;
 let keepRecords = true;
 const inFolder = (folder, name) => (folder ? `${folder}/${name}` : name);
@@ -279,6 +281,7 @@ async function saveFromUrl(relPath, url, size) {
     if (outcome.state === 'complete') {
       const savedAs = await finalRelativePath(id, filename);
       chrome.downloads.erase({ id });
+      if (runActive && combinedCollector && !url.startsWith('blob:')) await combinedCollector.reference(savedAs, 'Original bytes saved through a direct download; too large for inline text extraction.');
       return savedAs;
     }
     await chrome.downloads.cancel(id).catch(() => {});
@@ -291,7 +294,7 @@ async function saveFromUrl(relPath, url, size) {
 }
 async function saveBlob(relPath, blob) {
   const url = URL.createObjectURL(blob);
-  try { return await saveFromUrl(relPath, url, blob.size); } finally { URL.revokeObjectURL(url); }
+  try { const savedAs = await saveFromUrl(relPath, url, blob.size); if (runActive && combinedCollector && !writingCombined && !/(?:^|\/)_status\.json$/.test(savedAs)) await combinedCollector.add(savedAs, blob); return savedAs; } finally { URL.revokeObjectURL(url); }
 }
 function saveText(relPath, text, mime = 'text/plain') { return saveBlob(relPath, new Blob([text], { type: `${mime};charset=utf-8` })); }
 function saveJson(relPath, value) { return saveText(relPath, JSON.stringify(value, null, 2), 'application/json'); }
@@ -824,6 +827,7 @@ async function run({ ids = null, force = false, redo = [], project = null }) {
   projectCache = null; // fresh project list for each run
   status = { root: rootDir, mode, phase: 'starting', started_at: new Date().toISOString(), total: 0, processed: 0, archived: 0, skipped: 0, failed: 0, current: null, errors: [], log: [] };
   setRunning(true);
+  combinedCollector = await CcbCombinedExport.createCollector({ key: keepRecords ? `chatgpt:${rootDir}` : `chatgpt:run:${Date.now()}` });
   log(`Saving into Downloads/${rootDir ? `${rootDir}/` : ''} ${project ? `(project ${project})` : ids ? `(${ids.length} selected chats)` : '(every chat)'}`);
   await writeStatus({ phase: 'listing' });
   const state = await loadState();
@@ -889,13 +893,14 @@ async function run({ ids = null, force = false, redo = [], project = null }) {
       const folder = known?.folder || `${isoDate(summary.create_time)} ${safeSegment(summary.title, 'Untitled', 70)} [${summary.id.slice(0, 8)}]`;
       const row = { id: summary.id, title: summary.title, create_time: summary.create_time, folder };
       status.current = summary.title;
-      if (!force && known && !redo.includes(summary.id) && known.rev === ARCHIVE_REVISION && toIso(known.update_time) === toIso(summary.update_time)) {
+      if (!force && known && !redo.includes(summary.id) && known.rev === ARCHIVE_REVISION && toIso(known.update_time) === toIso(summary.update_time) && await combinedCollector.hasPrefix(folder)) {
         row.stats = known.stats;
         for (const id of known.fileIds || []) savedFileIds.add(id);
         noteFolder(summary, folder);
         status.skipped++;
       } else {
         try {
+          await combinedCollector.resetPrefix(folder);
           log(`▶ ${summary.title || 'Untitled'} [${summary.id.slice(0, 8)}]`);
           const result = await archiveConversation(summary, folder, prefetched.get(summary.id));
           prefetched.delete(summary.id);
@@ -938,6 +943,29 @@ async function run({ ids = null, force = false, redo = [], project = null }) {
       await saveText('_index.md', renderIndex(rows), 'text/markdown');
       await saveJson('_index.json', rows);
     }
+    if (!stopRequested) {
+      await writeStatus({ phase: 'combining files' });
+      for (const row of rows.filter(row => row.folder && !row.error)) {
+        await combinedCollector.resetPrefix(`${row.folder}/combined-report.json`);
+        const report = await combinedCollector.summary(row.folder);
+        writingCombined = true;
+        try { await saveJson(`${row.folder}/combined-report.json`, report); }
+        finally { writingCombined = false; }
+        writingCombined = true;
+        try { await saveBlob(`${row.folder}/combined-export.md`, await combinedCollector.build({ title: row.title || 'Combined chat export', basePath: row.folder })); }
+        finally { writingCombined = false; }
+        if (report.errors.length) log(`  Combined export: ${report.errors.length} extraction errors (see combined-report.json)`);
+      }
+      if (rootDir) {
+        await combinedCollector.resetPrefix('combined-report.json');
+        writingCombined = true;
+        try { await saveJson('combined-report.json', await combinedCollector.summary()); }
+        finally { writingCombined = false; }
+        writingCombined = true;
+        try { await saveBlob('combined-export.md', await combinedCollector.build({ title: 'Complete ChatGPT backup', basePath: '' })); }
+        finally { writingCombined = false; }
+      }
+    }
     const savedIn = rootDir ? `${rootDir}/` : status.archived === 1 && lastFolder ? `${lastFolder}/` : '';
     log(stopRequested ? (keepRecords ? 'Stopped. Run again to resume.' : 'Stopped.') : `Done. Saved in Downloads/${savedIn}`);
     await writeStatus({ phase: stopRequested ? 'stopped' : 'done', current: null });
@@ -946,6 +974,8 @@ async function run({ ids = null, force = false, redo = [], project = null }) {
     log(`FATAL: ${error.message}`);
     await writeStatus({ phase: 'error' });
   } finally {
+    if (!keepRecords && combinedCollector) await combinedCollector.clear().catch(() => {});
+    combinedCollector = null;
     setRunning(false);
     closeWorkerTab();
   }

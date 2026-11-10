@@ -43,6 +43,9 @@ const els = {
 let stopRequested = false;
 let runActive = false; // this page's run is going (only then does it heartbeat and update the popup)
 let workerTabId = null;
+let codeOrgId = null;
+let combinedCollector = null;
+let writingCombined = false;
 let ownsWorkerTab = false;
 // rootDir "" = straight into Downloads. keepRecords: this run writes _status.json and the other
 // bookkeeping files, and remembers finished chats (all-chats runs, or a folder named on the page).
@@ -282,13 +285,19 @@ async function ensureWorkerTab() {
 }
 
 // Injected into the claude.ai tab, so it must be self-contained.
-async function pageFetch(path, as, maxInlineBytes) {
+async function pageFetch(path, as, maxInlineBytes, orgId) {
   try {
     const response = await fetch(path, {
       credentials: "include",
       headers: {
         Accept: as === "json" ? "application/json" : "*/*",
         "X-Own-Request": "true",
+        ...(path.startsWith("/v1/code/") ? {
+          "anthropic-version": "2023-06-01",
+          "anthropic-beta": "ccr-byoc-2025-07-29",
+          "anthropic-client-feature": "ccr",
+          ...(orgId ? { "x-organization-uuid": orgId } : {}),
+        } : {}),
       },
     });
     const result = {
@@ -333,7 +342,7 @@ async function apiRequest(path, as, attempts = MAX_ATTEMPTS) {
         chrome.scripting.executeScript({
           target: { tabId },
           func: pageFetch,
-          args: [path, as, MAX_INLINE_BYTES],
+          args: [path, as, MAX_INLINE_BYTES, codeOrgId],
         }),
         75000,
         "page fetch",
@@ -444,6 +453,7 @@ async function saveBlob(relPath, blob) {
       if (outcome.state === "complete") {
         const savedAs = await finalRelativePath(id, filename);
         chrome.downloads.erase({ id });
+        if (runActive && combinedCollector && !writingCombined && !/(?:^|\/)_status\.json$/.test(savedAs)) await combinedCollector.add(savedAs, blob);
         return savedAs;
       }
       await chrome.downloads.cancel(id).catch(() => {});
@@ -480,6 +490,7 @@ async function saveUrl(relPath, url) {
   if (!savedAs) {
     throw new Error(`download ${outcome.state}${outcome.error ? `: ${outcome.error}` : ""}`);
   }
+  if (runActive && combinedCollector) await combinedCollector.reference(savedAs, "Original bytes saved through a direct download; too large for inline text extraction.");
   return savedAs;
 }
 
@@ -1281,6 +1292,7 @@ async function run({ uuids = null, extra = [], force = false, includeProjects = 
   let lastFolder = null;
   status = { root: rootDir, mode, phase: "starting", started_at: new Date().toISOString(), total: 0, processed: 0, archived: 0, skipped: 0, failed: 0, current: null, errors: [], log: [] };
   setRunning(true);
+  combinedCollector = await CcbCombinedExport.createCollector({ key: keepRecords ? `claude:${rootDir}` : `claude:run:${Date.now()}` });
   log(`Saving into Downloads/${rootDir ? `${rootDir}/` : ""} ${project ? `(project ${project})` : uuids ? `(${uuids.length} selected chats)` : "(every chat)"}`);
   await writeStatus({ phase: "listing" });
 
@@ -1298,6 +1310,15 @@ async function run({ uuids = null, extra = [], force = false, includeProjects = 
       const orgId = org.uuid || org.id;
       const prefix = mode === "all" && orgs.length > 1 ? `${safeSegment(org.name, orgId)}/` : "";
       let conversations = await listConversations(orgId);
+      if (!project && (!uuids || uuids.some(id => CODE_ID.test(id)))) {
+        try {
+          const code = await listCodeSessions(orgId);
+          conversations.push(...code);
+          log(`${code.length} Claude Code sessions listed`);
+        } catch (error) {
+          throw new Error(`Claude Code session list failed; backup is incomplete: ${error.message}`);
+        }
+      }
       let projectInOrg = false;
       log(`${org.name || orgId}: ${conversations.length} chats listed`);
       if (mode === "all") await saveJson(`${prefix}_conversations.json`, conversations);
@@ -1310,6 +1331,12 @@ async function run({ uuids = null, extra = [], force = false, includeProjects = 
       for (const uuid of wanted) {
         if (listed.has(uuid)) continue;
         try {
+          if (CODE_ID.test(uuid)) {
+            codeOrgId = orgId;
+            const head = await apiJson(`/v1/code/sessions/${encodeURIComponent(uuid)}`, 2);
+            conversations.push({ ...codeSummary(head), uuid });
+            continue;
+          }
           const head = await apiJson(`/api/organizations/${orgId}/chat_conversations/${uuid}?tree=False&rendering_mode=messages`, 2);
           conversations.push({ uuid, name: head.name, created_at: head.created_at, updated_at: head.updated_at, project_uuid: head.project_uuid, project: head.project, unlisted: true });
         } catch (error) {
@@ -1353,18 +1380,19 @@ async function run({ uuids = null, extra = [], force = false, includeProjects = 
       for (const summary of conversations) {
         if (stopRequested) break;
         const known = state.done[summary.uuid];
-        const folder = known?.folder || `${prefix}${isoDate(summary.created_at)} ${safeSegment(summary.name, "Untitled", 70)} [${summary.uuid.slice(0, 8)}]`;
+        const folder = known?.folder || `${prefix}${isoDate(summary.created_at)} ${safeSegment(summary.name, "Untitled", 70)} [${summary._code ? summary.uuid.slice(-8) : summary.uuid.slice(0, 8)}]`;
         const row = { uuid: summary.uuid, name: summary.name, created_at: summary.created_at, folder };
         status.current = summary.name;
-        if (!force && known && known.updated_at === summary.updated_at) {
+        if (!force && known && known.updated_at === summary.updated_at && (!summary._code || known.stats?.codeArchiveVersion === 2) && await combinedCollector.hasPrefix(folder)) {
           row.stats = known.stats;
           for (const id of known.fileUuids || []) savedUuids.add(id);
           folderByConv.set(summary.uuid, folder);
           status.skipped++;
         } else {
           try {
+            await combinedCollector.resetPrefix(folder);
             log(`▶ ${summary.name || "Untitled"} [${summary.uuid.slice(0, 8)}]`);
-            const result = await archiveConversation(orgId, summary, folder);
+            const result = await (summary._code ? archiveCodeConversation(orgId, summary, folder) : archiveConversation(orgId, summary, folder));
             row.stats = result.stats;
             for (const id of result.fileUuids) savedUuids.add(id);
             folderByConv.set(summary.uuid, folder);
@@ -1435,6 +1463,29 @@ async function run({ uuids = null, extra = [], force = false, includeProjects = 
       await saveText("_index.md", renderIndex(indexRows), "text/markdown");
       await saveJson("_index.json", indexRows);
     }
+    if (!stopRequested) {
+      await writeStatus({ phase: "combining files" });
+      for (const row of indexRows.filter(row => row.folder && !row.error)) {
+        await combinedCollector.resetPrefix(`${row.folder}/combined-report.json`);
+        const report = await combinedCollector.summary(row.folder);
+        writingCombined = true;
+        try { await saveJson(`${row.folder}/combined-report.json`, report); }
+        finally { writingCombined = false; }
+        writingCombined = true;
+        try { await saveBlob(`${row.folder}/combined-export.md`, await combinedCollector.build({ title: row.name || "Combined chat export", basePath: row.folder })); }
+        finally { writingCombined = false; }
+        if (report.errors.length) log(`  Combined export: ${report.errors.length} extraction errors (see combined-report.json)`);
+      }
+      if (rootDir) {
+        await combinedCollector.resetPrefix("combined-report.json");
+        writingCombined = true;
+        try { await saveJson("combined-report.json", await combinedCollector.summary()); }
+        finally { writingCombined = false; }
+        writingCombined = true;
+        try { await saveBlob("combined-export.md", await combinedCollector.build({ title: "Complete Claude backup", basePath: "" })); }
+        finally { writingCombined = false; }
+      }
+    }
     const savedIn = rootDir ? `${rootDir}/` : status.archived === 1 && lastFolder ? `${lastFolder}/` : "";
     log(stopRequested ? (keepRecords ? "Stopped. Run again to resume." : "Stopped.") : `Done. Saved in Downloads/${savedIn}`);
     await writeStatus({ phase: stopRequested ? "stopped" : "done", current: null });
@@ -1443,6 +1494,8 @@ async function run({ uuids = null, extra = [], force = false, includeProjects = 
     log(`FATAL: ${error.message}`);
     await writeStatus({ phase: "error" });
   } finally {
+    if (!keepRecords && combinedCollector) await combinedCollector.clear().catch(() => {});
+    combinedCollector = null;
     setRunning(false);
     if (ownsWorkerTab && workerTabId !== null) {
       chrome.tabs.remove(workerTabId).catch(() => {});
@@ -1458,6 +1511,7 @@ async function probe(paths) {
   keepRecords = true;
   const [org] = await listChatOrgs();
   const orgId = org.uuid || org.id;
+  codeOrgId = orgId;
   const summary = [];
   for (const [i, raw] of paths.entries()) {
     const path = raw.replaceAll("{org}", orgId);
@@ -1487,7 +1541,7 @@ function setRunning(running) {
 
 els.runAll.addEventListener("click", () => run({ force: els.force.checked }));
 els.runSome.addEventListener("click", () => {
-  const uuids = els.uuids.value.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi);
+  const uuids = els.uuids.value.match(BACKUP_IDS);
   if (uuids?.length) run({ uuids, force: els.force.checked });
   else log("Paste one or more chat links or IDs first.");
 });
@@ -1500,21 +1554,21 @@ els.stop.addEventListener("click", () => {
 
 const UUID_ONE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 let pickerChats = [];
-const pickedIds = () => new Set((els.uuids.value.match(UUID_ONE) || []).map((id) => id.toLowerCase()));
+const pickedIds = () => new Set((els.uuids.value.match(BACKUP_IDS) || []).map((id) => CODE_ID.test(id) ? id : id.toLowerCase()));
 function setPicked(id, on) {
   // Remove just this chat (a line can hold several pasted IDs); drop lines left without any ID.
   const lines = els.uuids.value
     .split("\n")
-    .map((line) => (line.toLowerCase().includes(id) ? line.replace(new RegExp(`\\S*${id}\\S*`, "gi"), "").replace(/^[\s,;]+|[\s,;]+$/g, "") : line.trim()))
+    .map((line) => (line.toLowerCase().includes(id.toLowerCase()) ? line.replace(new RegExp(`\\S*${id}\\S*`, "gi"), "").replace(/^[\s,;]+|[\s,;]+$/g, "") : line.trim()))
     .filter((line) => line && (line.match(UUID_ONE) || !/[0-9a-f]{8}-/i.test(line)));
-  if (on) lines.push(`https://claude.ai/chat/${id}`);
+  if (on) lines.push(`https://claude.ai/${CODE_ID.test(id) ? "code" : "chat"}/${id}`);
   els.uuids.value = lines.join("\n");
   els.pickedCount.textContent = `${pickedIds().size} chosen`;
 }
 function renderPicker() {
   const query = els.filter.value.trim().toLowerCase();
   const picked = pickedIds();
-  const shown = pickerChats.filter((c) => !query || `${c.name || ""} ${c.project?.name || ""}`.toLowerCase().includes(query));
+  const shown = pickerChats.filter((c) => !query || `${c.name || ""} ${c.project?.name || ""} ${c._code ? "Claude Code" : ""}`.toLowerCase().includes(query));
   els.chatList.replaceChildren(
     ...shown.slice(0, 1500).map((chat) => {
       const row = document.createElement("label");
@@ -1525,7 +1579,7 @@ function renderPicker() {
       const title = Object.assign(document.createElement("span"), { className: "chat-title", textContent: chat.name || "Untitled" });
       const meta = Object.assign(document.createElement("span"), {
         className: "chat-meta",
-        textContent: [isoDate(chat.updated_at), chat.project?.name ? `project: ${chat.project.name}` : "", chat.is_starred ? "starred" : ""].filter(Boolean).join(" · "),
+        textContent: [chat._code ? "Claude Code" : "", isoDate(chat.updated_at), chat.project?.name ? `project: ${chat.project.name}` : "", chat.is_starred ? "starred" : ""].filter(Boolean).join(" · "),
       });
       row.append(box, title, meta);
       return row;
@@ -1540,7 +1594,11 @@ async function loadPicker() {
   try {
     log("Loading the chat list…");
     const chats = [];
-    for (const org of await listChatOrgs()) chats.push(...(await listConversations(org.uuid || org.id)));
+    for (const org of await listChatOrgs()) {
+      chats.push(...(await listConversations(org.uuid || org.id)));
+      try { chats.push(...(await listCodeSessions(org.uuid || org.id))); }
+      catch (error) { log(`Claude Code session list failed: ${error.message}`); }
+    }
     pickerChats = chats.sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)));
     log(`${pickerChats.length} chats loaded. Tick chats, then "Archive listed chats".`);
     renderPicker();

@@ -35,3 +35,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Mozilla PDF.js
+
+The local PDF text extractor uses PDF.js 5.4.624 (Mozilla and contributors), licensed under Apache-2.0. The library, worker, character maps and font data are bundled in `common/lib/`; see `common/lib/PDFJS-LICENSE` and the bundled font licenses. Source: https://github.com/mozilla/pdf.js.

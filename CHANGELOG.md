@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.2.0 — 2026-11-10: Claude Code sessions and automatic combined exports
+
+- Claude Code web session URLs use **Back up this chat**, the chat picker and **Back up all chats**. The archiver fetches every page of web events and supplementary worker history, saving raw JSON, full transcripts, available thinking, embedded attachments and files reconstructed from complete tool writes and edits.
+- Both Claude and ChatGPT backups automatically produce `combined-export.md` per chat and at the root of named/full backups. This includes raw JSON, transcripts, text/code, PDF/DOCX/XLSX/PPTX/ODT text and relative paths for images and unsupported binary files. Extraction problems appear in `combined-report.json`.
+- Combined sections persist locally to support resumed full backups. Older completed chats are fetched once to populate these sections.
+- Existing download locations and file download behavior are preserved. Hidden reasoning, unavailable server files and scanned PDFs without text remain explicitly accounted for.
+
 ## 3.1.0 — 2026-11-08: saves straight into Downloads
 
 - **Back up this chat** saves one folder straight into Downloads: `Downloads/2026-11-08 Chat title [a1b2c3d4]/`. If the chat is in a project, the project's instructions and files go inside it, in `project/`. Before, every backup went into `Downloads/Claude Full Archive/` or `Downloads/ChatGPT Full Archive/`, mixed in with earlier runs.

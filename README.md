@@ -2,6 +2,8 @@
 
 A Chrome extension that backs up your **ChatGPT** and **Claude** chats: one chat, a project, the chats you pick, or all of them. It saves everything it can reach, not just the text: thinking, pasted text, your uploads, the files the assistant made, canvases and artifacts, project instructions and knowledge files, and every edited or regenerated branch.
 
+Claude Code sessions at `claude.ai/code/session_…` use the same Claude backup buttons: this session, chosen sessions, or all chats and sessions. Their complete stored event history is fetched page by page.
+
 Everything runs in your own browser with your existing sign-in. Files go straight into your Downloads folder, one folder per chat. Nothing is sent anywhere else.
 
 > This repository used to be **claude-export-hub**. The ChatGPT half comes from [chatgpt-attachment-downloader](https://github.com/lekandigital/chatgpt-attachment-downloader). Old links redirect here.
@@ -31,6 +33,10 @@ Click the toolbar icon. The popup opens on the **Claude** or **ChatGPT** tab, de
 - Keep the backup tab open until it says *Done*. Closing the popup is fine.
 - **Backup page** opens the full page with all options. The other link opens the older tools (see [Older tools](#older-tools)).
 
+Each chat or session also gets **`combined-export.md`** automatically. It contains the raw JSON, transcripts, thinking and text/code files, plus extracted PDF, DOCX, XLSX, PPTX and ODT text. Images and unsupported binary formats are listed by relative path. Named and full backups also get one combined file at the backup root. `combined-report.json` lists extraction problems; originals keep their exact downloaded bytes. Scanned PDFs without a text layer remain referenced. Raw JSON and rendered transcripts overlap, so the combined file intentionally repeats some content.
+
+Combined sections are stored locally so resumed full backups can rebuild the complete combined file. The first full backup after this upgrade recopies previously saved chats once to populate those sections.
+
 ### How long it takes
 
 - **Claude:** about a chat every few seconds, plus file downloads.
@@ -51,6 +57,8 @@ Claude Backup/
   _account/memory.json          what Claude remembers across chats (full runs)
   _account-files/               account files no chat folder already has
   2026-05-21 Chat title [a1b2c3d4]/
+    combined-export.md          all saved readable content, with binary/image paths
+    combined-report.json        extraction counts and failures
     conversation.json           raw API payload: every branch, thinking, tool calls
     transcript.md               main branch with thinking and pasted text inline
     branches.md                 edited and retried branches, when any
@@ -65,6 +73,8 @@ Claude Backup/
     project/                    the chat's project (single-chat and chosen-chat backups)
     manifest.json               every file, how it was fetched, and anything that failed
 ```
+
+Claude Code session folders additionally contain `session.json` and their complete stored web events in `conversation.json`. The supplemental worker stream is preserved separately as `worker-events.json`, `worker-transcript.md` and `worker-thinking.md`, with its recovered files under `worker/`; this retains extra context without discarding web history that may precede a worker compaction. Every returned thinking block and full tool result is preserved. Embedded attachments are saved, and complete Write/Edit tool inputs are replayed into `created-files/`. Screenshot metadata is retained alongside the stored image bytes. Files that exist only in a cloud VM or repository and have no downloadable bytes in the history remain references, with the limitation recorded in `manifest.json`; hidden or redacted reasoning cannot be recovered.
 
 Incognito (temporary) chats never appear in Claude's lists. Recent ones can still be fetched by ID: paste their links into **Only these chats** on the backup page. Claude purges older ones.
 
@@ -81,6 +91,8 @@ ChatGPT Backup/
   _image-library/                generated images not already saved with a chat (full runs)
   _projects/<name>/              project settings, instructions and knowledge files
   2026-11-05 Chat title [6aec4e53]/
+    combined-export.md           all saved readable content, with binary/image paths
+    combined-report.json         extraction counts and failures
     conversation.json            raw API payload: every branch, hidden and tool messages
     transcript.md                main thread with thinking, tool calls and outputs
     chatgpt-view.md              what ChatGPT shows

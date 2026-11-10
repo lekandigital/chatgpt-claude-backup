@@ -10,12 +10,12 @@ const SITES = {
     page: "claude/archive.html",
     idsParam: "uuids",
     folder: "Claude Backup",
-    chatId: (url) => url.pathname.match(new RegExp(`^/chat/(${UUID})`, "i"))?.[1] || null,
+    chatId: (url) => url.pathname.match(new RegExp(`^/chat/(${UUID})`, "i"))?.[1] || url.pathname.match(/^\/code\/((?:session|cse)_[A-Za-z0-9_-]+)\/?$/)?.[1] || null,
     projectId: (url) => url.pathname.match(new RegExp(`^/project/(${UUID})`, "i"))?.[1] || null,
     cleanTitle: (title) => title.replace(/\s+[-–]\s+Claude$/, "").trim(),
     more: { label: "ZIP export (older modes)", page: "../claude/zip-export.html" },
     allWarning:
-      "Saves every chat, then your projects and account files, into Downloads/Claude Backup/. Running it again skips chats already saved there that haven't changed (tick Redo if you deleted or moved the folder). Keep the tab that opens until it says Done.",
+      "Saves every Claude chat and Claude Code session, then your projects and account files, into Downloads/Claude Backup/. Running it again skips chats already saved there that haven't changed (tick Redo if you deleted or moved the folder). Keep the tab that opens until it says Done.",
   },
   chatgpt: {
     name: "ChatGPT",
@@ -75,7 +75,7 @@ function renderContext() {
   })();
   if (page.chatId) {
     $("context-title").textContent = page.title || `${cfg.name} chat`;
-    $("context-note").textContent = page.projectId ? "Chat in a project — the project is saved inside the chat's folder." : `Chat ${page.chatId.slice(0, 8)}`;
+    $("context-note").textContent = /^(?:session|cse)_/.test(page.chatId) ? `Claude Code session · ${page.chatId.slice(-8)}` : page.projectId ? "Chat in a project — the project is saved inside the chat's folder." : `Chat ${page.chatId.slice(0, 8)}`;
   } else if (page.projectId) {
     $("context-title").textContent = page.title || `${cfg.name} project`;
     $("context-note").textContent = "Project page — its chats and files go into one folder named after it.";
